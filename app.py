@@ -1,11 +1,16 @@
 import html
 import os
+import threading
+import time
 import requests
 import streamlit as st
 
 # =============================
 # CONFIG
 # =============================
+EMBEDDED_API_PORT = int(os.getenv("EMBEDDED_API_PORT", "8000"))
+LOCAL_API_URL = f"http://127.0.0.1:{EMBEDDED_API_PORT}"
+
 _raw_api_base = os.getenv("API_BASE", "").strip()
 _hostport = os.getenv("API_HOSTPORT", "").strip()
 if not _raw_api_base and _hostport:
@@ -16,10 +21,65 @@ if not _raw_api_base and _hostport:
         _raw_api_base = f"http://{_hostport}"
 elif _raw_api_base and not _raw_api_base.startswith(("http://", "https://")):
     _raw_api_base = f"https://{_raw_api_base}"
-DEFAULT_API_BASE = _raw_api_base or "http://127.0.0.1:8000"
+CONFIGURED_API_BASE = _raw_api_base or LOCAL_API_URL
 TMDB_IMG = "https://image.tmdb.org/t/p/w500"
 
 st.set_page_config(page_title="Movie Recommender", page_icon="🎬", layout="wide")
+
+
+def _http_get(url: str, params: dict | None = None, timeout: int = 60):
+    session = requests.Session()
+    if "127.0.0.1" in url or "localhost" in url:
+        session.trust_env = False
+    return session.get(url, params=params, timeout=timeout)
+
+
+def _is_backend_healthy(base_url: str, timeout: int = 6) -> bool:
+    try:
+        r = _http_get(f"{base_url.rstrip('/')}/health", timeout=timeout)
+        return r.status_code == 200 and r.json().get("status") == "ok"
+    except Exception:
+        return False
+
+
+@st.cache_resource
+def ensure_backend_url(preferred_url: str) -> str:
+    """
+    Use preferred_url if healthy; otherwise auto-start embedded FastAPI (main.app)
+    in a background daemon thread so single-service deployments (e.g. Render) always work.
+    """
+    if _is_backend_healthy(preferred_url, timeout=8):
+        return preferred_url.rstrip("/")
+
+    if preferred_url.rstrip("/") != LOCAL_API_URL and _is_backend_healthy(LOCAL_API_URL, timeout=3):
+        return LOCAL_API_URL
+
+    import uvicorn
+    import main as backend_main
+
+    def _run_server():
+        config = uvicorn.Config(
+            backend_main.app,
+            host="127.0.0.1",
+            port=EMBEDDED_API_PORT,
+            log_level="warning",
+        )
+        server = uvicorn.Server(config)
+        server.install_signal_handlers = lambda: None
+        server.run()
+
+    thread = threading.Thread(target=_run_server, daemon=True)
+    thread.start()
+
+    for _ in range(90):
+        if _is_backend_healthy(LOCAL_API_URL, timeout=2):
+            return LOCAL_API_URL
+        time.sleep(0.5)
+
+    return preferred_url.rstrip("/")
+
+
+DEFAULT_API_BASE = ensure_backend_url(CONFIGURED_API_BASE)
 
 # =============================
 # STYLES (modern cinema cards)
@@ -157,7 +217,7 @@ def goto_details(tmdb_id: int):
 @st.cache_data(ttl=60)
 def _cached_get_json(api_base: str, path: str, params_key: tuple):
     params = dict(params_key) if params_key else None
-    r = requests.get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
+    r = _http_get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
     if r.status_code >= 400:
         return None, f"HTTP {r.status_code}: {r.text[:300]}"
     return r.json(), None
@@ -166,7 +226,7 @@ def _cached_get_json(api_base: str, path: str, params_key: tuple):
 def api_get_json(api_base: str, path: str, params: dict | None = None, bypass_cache: bool = False):
     try:
         if bypass_cache or path == "/health":
-            r = requests.get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
+            r = _http_get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
             if r.status_code >= 400:
                 return None, f"HTTP {r.status_code}: {r.text[:300]}"
             return r.json(), None
