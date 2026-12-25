@@ -2,6 +2,11 @@
 
 A full-stack content-based **Movie Recommendation Web Application** built with **FastAPI**, **Streamlit**, and **Scikit-Learn**, powered by a **45,447-movie** TF-IDF NLP model and **TMDB API v3** integration.
 
+## 🌐 Live Demo
+👉 **[Open Live App on Render](https://movies-recommender-ui-c6nn.onrender.com)**
+
+*(Hosted on Render Free Tier — initial wake-up may take 20–40 seconds if sleeping.)*
+
 ## ✨ Key Features
 - **TF-IDF Content Similarity**: Recommends movies using a pre-trained `TfidfVectorizer` (`50,000` unigram/bigram features) and fast `O(N)` `np.argpartition` cosine similarity ranking.
 - **AI Plot / Mood Finder (`/recommend/describe`)**: Enter a natural-language theme or plot description (e.g., *"space travel black hole"* or *"animated toys adventure"*) to discover matching movies.
@@ -17,7 +22,7 @@ A full-stack content-based **Movie Recommendation Web Application** built with *
 
 1. **Install dependencies**
    ```bash
-   pip install -r requirement.txt
+   pip install -r requirements.txt
    ```
 
 2. **Configure environment (optional for live TMDB posters)**
