@@ -669,6 +669,17 @@ app.add_middleware(
 # =========================
 # ROUTES
 # =========================
+@app.get("/")
+def root():
+    return {
+        "message": "Movie Recommender API is running",
+        "docs": "/docs",
+        "health": "/health",
+        "tmdb_enabled": is_tmdb_configured(),
+        "note": "To launch the full web UI on Render, set Start Command to: streamlit run app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true",
+    }
+
+
 @app.get("/health")
 def health():
     return {
