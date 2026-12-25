@@ -21,8 +21,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
-      - key: API_HOSTPORT
+      - key: API_BASE
         fromService:
           type: web
           name: movies-recommender-api
-          property: hostport
+          envVarKey: RENDER_EXTERNAL_URL

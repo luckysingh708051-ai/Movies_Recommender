@@ -7,8 +7,13 @@ import streamlit as st
 # CONFIG
 # =============================
 _raw_api_base = os.getenv("API_BASE", "").strip()
-if not _raw_api_base and os.getenv("API_HOSTPORT"):
-    _raw_api_base = f"http://{os.getenv('API_HOSTPORT').strip()}"
+_hostport = os.getenv("API_HOSTPORT", "").strip()
+if not _raw_api_base and _hostport:
+    _host = _hostport.split(":")[0]
+    if os.getenv("RENDER") and "." not in _host:
+        _raw_api_base = f"https://{_host}.onrender.com"
+    else:
+        _raw_api_base = f"http://{_hostport}"
 elif _raw_api_base and not _raw_api_base.startswith(("http://", "https://")):
     _raw_api_base = f"https://{_raw_api_base}"
 DEFAULT_API_BASE = _raw_api_base or "http://127.0.0.1:8000"
@@ -152,7 +157,7 @@ def goto_details(tmdb_id: int):
 @st.cache_data(ttl=60)
 def _cached_get_json(api_base: str, path: str, params_key: tuple):
     params = dict(params_key) if params_key else None
-    r = requests.get(f"{api_base.rstrip('/')}{path}", params=params, timeout=30)
+    r = requests.get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
     if r.status_code >= 400:
         return None, f"HTTP {r.status_code}: {r.text[:300]}"
     return r.json(), None
@@ -161,7 +166,7 @@ def _cached_get_json(api_base: str, path: str, params_key: tuple):
 def api_get_json(api_base: str, path: str, params: dict | None = None, bypass_cache: bool = False):
     try:
         if bypass_cache or path == "/health":
-            r = requests.get(f"{api_base.rstrip('/')}{path}", params=params, timeout=30)
+            r = requests.get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
             if r.status_code >= 400:
                 return None, f"HTTP {r.status_code}: {r.text[:300]}"
             return r.json(), None
