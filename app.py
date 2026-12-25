@@ -27,11 +27,11 @@ TMDB_IMG = "https://image.tmdb.org/t/p/w500"
 st.set_page_config(page_title="Movie Recommender", page_icon="🎬", layout="wide")
 
 
-def _http_get(url: str, params: dict | None = None, timeout: int = 60):
+def _http_get(url: str, params: dict | None = None, timeout: int = 60, headers: dict | None = None):
     session = requests.Session()
     if "127.0.0.1" in url or "localhost" in url:
         session.trust_env = False
-    return session.get(url, params=params, timeout=timeout)
+    return session.get(url, params=params, timeout=timeout, headers=headers)
 
 
 def _is_backend_healthy(base_url: str, timeout: int = 6) -> bool:
@@ -182,6 +182,10 @@ if "selected_tmdb_id" not in st.session_state:
     st.session_state.selected_tmdb_id = None
 if "api_base" not in st.session_state:
     st.session_state.api_base = DEFAULT_API_BASE
+if "tmdb_key_override" not in st.session_state:
+    st.session_state.tmdb_key_override = ""
+if "proxy_posters" not in st.session_state:
+    st.session_state.proxy_posters = bool(os.getenv("RENDER"))
 
 qp_view = st.query_params.get("view")
 qp_id = st.query_params.get("id")
@@ -214,10 +218,27 @@ def goto_details(tmdb_id: int):
 # =============================
 # API HELPERS
 # =============================
+def _request_headers() -> dict | None:
+    key = (st.session_state.get("tmdb_key_override") or "").strip()
+    return {"X-TMDB-Key": key} if key else None
+
+
+@st.cache_data(ttl=3600)
+def _fetch_poster_bytes(url: str) -> bytes | None:
+    try:
+        r = requests.get(url, timeout=12)
+        if r.status_code == 200 and r.content:
+            return r.content
+    except Exception:
+        pass
+    return None
+
+
 @st.cache_data(ttl=60)
-def _cached_get_json(api_base: str, path: str, params_key: tuple):
+def _cached_get_json(api_base: str, path: str, params_key: tuple, tmdb_key_override: str):
     params = dict(params_key) if params_key else None
-    r = _http_get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
+    headers = {"X-TMDB-Key": tmdb_key_override} if tmdb_key_override else None
+    r = _http_get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60, headers=headers)
     if r.status_code >= 400:
         return None, f"HTTP {r.status_code}: {r.text[:300]}"
     return r.json(), None
@@ -225,18 +246,32 @@ def _cached_get_json(api_base: str, path: str, params_key: tuple):
 
 def api_get_json(api_base: str, path: str, params: dict | None = None, bypass_cache: bool = False):
     try:
+        headers = _request_headers()
         if bypass_cache or path == "/health":
-            r = _http_get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60)
+            r = _http_get(f"{api_base.rstrip('/')}{path}", params=params, timeout=60, headers=headers)
             if r.status_code >= 400:
                 return None, f"HTTP {r.status_code}: {r.text[:300]}"
             return r.json(), None
         params_key = tuple(sorted((params or {}).items()))
-        data, err = _cached_get_json(api_base, path, params_key)
+        override_val = (st.session_state.get("tmdb_key_override") or "").strip()
+        data, err = _cached_get_json(api_base, path, params_key, override_val)
         if err:
             _cached_get_json.clear()
         return data, err
     except Exception as e:
         return None, f"Request failed: {e}"
+
+
+def render_poster_image(url: str, title: str = "Untitled", vote_average=None, genres=None, show_fallback: bool = True):
+    if st.session_state.get("proxy_posters"):
+        img_bytes = _fetch_poster_bytes(url)
+        if img_bytes:
+            st.image(img_bytes, use_container_width=True)
+            return
+        if show_fallback:
+            render_fallback_poster(title, vote_average=vote_average, genres=genres)
+        return
+    st.image(url, use_container_width=True)
 
 
 def render_fallback_poster(title: str, vote_average=None, genres=None):
@@ -281,7 +316,7 @@ def poster_grid(cards, cols=6, key_prefix="grid"):
 
             with colset[c]:
                 if poster:
-                    st.image(poster, use_container_width=True)
+                    render_poster_image(poster, title=title, vote_average=vote, genres=genres)
                 else:
                     render_fallback_poster(title, vote_average=vote, genres=genres)
 
@@ -447,18 +482,37 @@ with st.sidebar:
     if custom_api.strip() != st.session_state.api_base:
         st.session_state.api_base = custom_api.strip()
 
+    tmdb_override = st.text_input(
+        "🔑 TMDB API Key (optional)",
+        value=st.session_state.tmdb_key_override,
+        type="password",
+        help="Optional override if TMDB_API_KEY is not set in Render Environment.",
+    )
+    if tmdb_override.strip() != st.session_state.tmdb_key_override:
+        st.session_state.tmdb_key_override = tmdb_override.strip()
+        st.cache_data.clear()
+
+    st.session_state.proxy_posters = st.checkbox(
+        "🛡️ Proxy posters via server",
+        value=st.session_state.proxy_posters,
+        help="Enable if your network/ISP blocks image.tmdb.org directly.",
+    )
+
     health_data, health_err = api_get_json(st.session_state.api_base, "/health")
     if health_err or not health_data:
         st.error("🔴 Backend offline")
         st.caption(f"Start FastAPI on `{st.session_state.api_base}`")
     else:
         tmdb_on = health_data.get("tmdb_enabled", False)
+        last_tmdb_err = health_data.get("last_tmdb_error")
         n_movies = health_data.get("local_movies_count", 0)
-        if tmdb_on:
+        if tmdb_on and not last_tmdb_err:
             st.success("🟢 Online · TMDB + ML Mode")
+        elif tmdb_on and last_tmdb_err:
+            st.warning(f"🟡 TMDB Issue: {last_tmdb_err}")
         else:
             st.info(f"🟢 Online · Local ML Mode ({n_movies:,} movies)")
-            st.caption("Tip: Add `TMDB_API_KEY` in `.env` for live posters.")
+            st.caption("Add `TMDB_API_KEY` in Render Environment or above for live posters.")
 
     if st.button("🔄 Refresh / Clear Cache", use_container_width=True):
         st.cache_data.clear()
@@ -596,7 +650,12 @@ elif st.session_state.view == "details":
     left, right = st.columns([1, 2.5], gap="large")
     with left:
         if data.get("poster_url"):
-            st.image(data["poster_url"], use_container_width=True)
+            render_poster_image(
+                data["poster_url"],
+                title=data.get("title", "Untitled"),
+                vote_average=data.get("vote_average"),
+                genres=genre_names,
+            )
         else:
             render_fallback_poster(
                 data.get("title", "Untitled"),
@@ -635,7 +694,7 @@ elif st.session_state.view == "details":
 
     if data.get("backdrop_url"):
         st.markdown("#### Backdrop")
-        st.image(data["backdrop_url"], use_container_width=True)
+        render_poster_image(data["backdrop_url"], show_fallback=False)
 
     st.divider()
     st.markdown("### 🎯 Similar Movies (TF-IDF Content Similarity)")

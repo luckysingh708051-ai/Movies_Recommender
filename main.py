@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import os
 import pickle
 import re
@@ -19,9 +20,12 @@ from pydantic import BaseModel, Field
 # ENV & CONFIG
 # =========================
 load_dotenv()
-TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip()
+TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip().strip('"').strip("'")
 if TMDB_API_KEY in {"your_tmdb_api_key_here", "xxxx", "YOUR_API_KEY"}:
     TMDB_API_KEY = ""
+
+_request_tmdb_key: contextvars.ContextVar[str] = contextvars.ContextVar("request_tmdb_key", default="")
+_last_tmdb_error: Optional[str] = None
 
 TMDB_BASE = "https://api.themoviedb.org/3"
 TMDB_IMG_500 = "https://image.tmdb.org/t/p/w500"
@@ -180,8 +184,13 @@ def idx_from_local_id(movie_id: int) -> int:
     return abs(int(movie_id)) - 1
 
 
+def active_tmdb_key() -> str:
+    override = _request_tmdb_key.get("").strip().strip('"').strip("'")
+    return override or TMDB_API_KEY
+
+
 def is_tmdb_configured() -> bool:
-    return bool(TMDB_API_KEY)
+    return bool(active_tmdb_key())
 
 
 def build_local_card(idx: int) -> TMDBMovieCard:
@@ -491,16 +500,19 @@ def _cache_set(key: str, value: Any) -> None:
 
 async def tmdb_get(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
     """Safe cached TMDB GET with retries on transient network/protocol errors."""
-    if not is_tmdb_configured():
+    global _last_tmdb_error
+    key = active_tmdb_key()
+    if not key:
         raise HTTPException(status_code=503, detail="TMDB_API_KEY is not configured")
 
     cache_key = f"{path}|{sorted(params.items())}"
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
+    if key == TMDB_API_KEY:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
 
     q = dict(params)
-    q["api_key"] = TMDB_API_KEY
+    q["api_key"] = key
 
     last_err: Optional[Exception] = None
     for attempt in range(3):
@@ -511,12 +523,15 @@ async def tmdb_get(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
         try:
             r = await client.get(f"{TMDB_BASE}{path}", params=q)
             if r.status_code == 200:
+                _last_tmdb_error = None
                 data = r.json()
-                _cache_set(cache_key, data)
+                if key == TMDB_API_KEY:
+                    _cache_set(cache_key, data)
                 return data
             if r.status_code in {429, 500, 502, 503, 504} and attempt < 2:
                 await asyncio.sleep(0.4 * (attempt + 1))
                 continue
+            _last_tmdb_error = f"TMDB HTTP {r.status_code}: {r.text[:180]}"
             raise HTTPException(
                 status_code=502, detail=f"TMDB error {r.status_code}: {r.text[:250]}"
             )
@@ -529,6 +544,7 @@ async def tmdb_get(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
             if owns_client:
                 await client.aclose()
 
+    _last_tmdb_error = f"TMDB request error: {type(last_err).__name__}"
     raise HTTPException(
         status_code=502,
         detail=f"TMDB request error: {type(last_err).__name__} | {repr(last_err)}",
@@ -666,6 +682,16 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def tmdb_key_header_middleware(request, call_next):
+    hdr = request.headers.get("x-tmdb-key", "").strip()
+    token = _request_tmdb_key.set(hdr)
+    try:
+        return await call_next(request)
+    finally:
+        _request_tmdb_key.reset(token)
+
+
 # =========================
 # ROUTES
 # =========================
@@ -685,6 +711,7 @@ def health():
     return {
         "status": "ok",
         "tmdb_enabled": is_tmdb_configured(),
+        "last_tmdb_error": _last_tmdb_error,
         "local_movies_count": int(len(df)) if df is not None else 0,
         "tfidf_shape": list(tfidf_matrix.shape) if tfidf_matrix is not None else None,
     }
