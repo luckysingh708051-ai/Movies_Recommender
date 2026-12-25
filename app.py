@@ -6,7 +6,12 @@ import streamlit as st
 # =============================
 # CONFIG
 # =============================
-DEFAULT_API_BASE = os.getenv("API_BASE", "http://127.0.0.1:8000")
+_raw_api_base = os.getenv("API_BASE", "").strip()
+if not _raw_api_base and os.getenv("API_HOSTPORT"):
+    _raw_api_base = f"http://{os.getenv('API_HOSTPORT').strip()}"
+elif _raw_api_base and not _raw_api_base.startswith(("http://", "https://")):
+    _raw_api_base = f"https://{_raw_api_base}"
+DEFAULT_API_BASE = _raw_api_base or "http://127.0.0.1:8000"
 TMDB_IMG = "https://image.tmdb.org/t/p/w500"
 
 st.set_page_config(page_title="Movie Recommender", page_icon="🎬", layout="wide")
